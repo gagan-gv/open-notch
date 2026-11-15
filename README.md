@@ -176,6 +176,43 @@ sound_alerts = true
 
 ---
 
+## Release Checklist (Bumping Versions)
+
+When creating a new release (e.g. `v0.3.0`), follow this checklist to keep desktop packages and the website in sync:
+
+### 1. In `open-notch` (Desktop App)
+1. **`Cargo.toml`**: Update `version = "0.3.0"`.
+2. **`Cargo.lock`**: Run `cargo check` to synchronize lockfile.
+3. **`README.md`**: Update `.deb` download command to `open-notch_0.3.0_amd64.deb`.
+4. **Commit, Tag & Push**:
+   ```bash
+   git add Cargo.toml Cargo.lock README.md
+   git commit -m "chore(release): bump version to v0.3.0"
+   git tag v0.3.0
+   git push origin master --tags
+   ```
+   *(Pushing the tag triggers GitHub Actions to compile and attach `open-notch_0.3.0_amd64.deb` to the GitHub Release).*
+
+### 2. In `open-notch-ui` (Web Landing Page)
+1. **Quick find-and-replace version across UI**:
+   ```bash
+   cd ../open-notch-ui
+   # Replace OLD_VER with NEW_VER (e.g. 0.2.0 -> 0.3.0)
+   sed -i 's/0\.2\.0/0.3.0/g' src/App.vue package.json
+   ```
+   *Files updated in `open-notch-ui`:*
+   * `package.json` (`"version": "0.3.0"`)
+   * `src/App.vue` (Navbar pill, Download button URLs, Hero banner, Install section commands)
+2. **Verify & Commit**:
+   ```bash
+   npm run build
+   git add src/App.vue package.json
+   git commit -m "chore(release): update download links for v0.3.0"
+   git push origin master
+   ```
+
+---
+
 ## Contributing
 
 Contributions, bug reports, and feature requests are welcome!
