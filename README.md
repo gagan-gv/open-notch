@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/gagan-gv/open-notch/releases"><img src="https://img.shields.io/badge/version-v0.2.0-00ff9d?style=flat-square" alt="Version 0.2.0" /></a>
+  <a href="https://github.com/gagan-gv/open-notch/releases"><img src="https://img.shields.io/badge/version-v0.2.1-00ff9d?style=flat-square" alt="Version 0.2.1" /></a>
   <a href="https://www.rust-lang.org/"><img src="https://img.shields.io/badge/built_with-Rust-orange?style=flat-square&logo=rust" alt="Rust" /></a>
   <a href="https://gtk-rs.org/"><img src="https://img.shields.io/badge/GUI-GTK4-blue?style=flat-square&logo=gnome" alt="GTK4" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-green?style=flat-square" alt="License MIT" /></a>
@@ -28,9 +28,10 @@ Meet **Otty the River Otter**, the OpenNotch mascot! Like an otter that keeps it
 
 ## Key Features
 
-* **🔄 In-App GitHub Update Checker (New in v0.2.0)**: Background release detection queries GitHub's API to notify you the moment a new version drops, with one-click release notes and `.deb` downloads.
-* **⚙️ In-Shelf Preferences & Autostart (New in v0.2.0)**: Native settings tab to toggle "Start at Login" and manage preferences without focus-loss popups.
-* **🦦 Mascot Branding & Icon Suite (New in v0.2.0)**: Featuring "Otty" in a Cyber-Mint palette with full FreeDesktop standard vector and multi-resolution icons (`32×32` to `512×512`).
+* **🎨 Live In-Shelf Appearance & Module Settings (New in v0.2.1)**: Tabbed Preferences (`General` | `Modules` | `Appearance`) with instant theme presets (`Ocean Blue`, `Cyber Mint`, `Violet`, `Amber`, `Mono`), pill sizing, shelf opacity, hover delay, and module visibility toggles.
+* **🔄 In-App GitHub Update Checker**: Background release detection queries GitHub's API to notify you the moment a new version drops, with one-click release notes and `.deb` downloads.
+* **⚙️ In-Shelf Autostart**: Toggle "Start at Login" without focus-loss popups.
+* **🦦 Mascot Branding & Icon Suite**: Featuring "Otty" in a Cyber-Mint palette with full FreeDesktop standard vector and multi-resolution icons (`32×32` to `512×512`).
 * **📂 Drop Shelf (File Transit Tray)**: Temporary holding area to drag, stage, and drop files and images across workspaces and applications.
 * **📋 Clipboard History**: Lightweight clipboard manager preserving recent text snippets for rapid re-copying.
 * **🎵 Universal MPRIS Media Controller**: Real-time track information, album art, interactive scrubber, and playback controls for Spotify, browsers, and local players via D-Bus.
@@ -71,11 +72,11 @@ Meet **Otty the River Otter**, the OpenNotch mascot! Like an otter that keeps it
 Download the latest `.deb` package from the [Releases](https://github.com/gagan-gv/open-notch/releases) page:
 
 ```bash
-# Download v0.2.0 .deb package
-wget https://github.com/gagan-gv/open-notch/releases/download/v0.2.0/open-notch_0.2.0_amd64.deb
+# Download v0.2.1 .deb package
+wget https://github.com/gagan-gv/open-notch/releases/download/v0.2.1/open-notch_0.2.1_amd64.deb
 
 # Install package
-sudo apt install ./open-notch_0.2.0_amd64.deb
+sudo apt install ./open-notch_0.2.1_amd64.deb
 ```
 
 Once installed, OpenNotch will be available in your system application menu and can be set to autostart on login.

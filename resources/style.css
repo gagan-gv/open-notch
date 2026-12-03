@@ -690,15 +690,15 @@ window {
 
 /* Update indicator on top settings button */
 .top-settings-btn.has-update {
-    color: #00ff9d !important;
-    background: rgba(0, 255, 157, 0.12) !important;
-    border: 1px solid rgba(0, 255, 157, 0.4) !important;
-    box-shadow: 0 0 8px rgba(0, 255, 157, 0.25) !important;
+    color: #00ff9d;
+    background: rgba(0, 255, 157, 0.12);
+    border: 1px solid rgba(0, 255, 157, 0.4);
+    box-shadow: 0 0 8px rgba(0, 255, 157, 0.25);
 }
 
 .top-settings-btn.has-update:hover {
-    background: rgba(0, 255, 157, 0.22) !important;
-    color: #f0fdf4 !important;
+    background: rgba(0, 255, 157, 0.22);
+    color: #f0fdf4;
 }
 
 /* Settings In-Shelf Card (Apple Glass Aesthetic) */
@@ -771,6 +771,63 @@ window {
     background: #0284c7;
 }
 
+.settings-subtab-btn {
+    background: transparent;
+    color: #94a3b8;
+    border: 1px solid transparent;
+    border-radius: 8px;
+    padding: 3px 10px;
+    font-size: 11px;
+    font-weight: 600;
+    transition: all 150ms ease;
+}
+
+.settings-subtab-btn:hover {
+    background: rgba(255, 255, 255, 0.08);
+    color: #f8fafc;
+}
+
+.settings-subtab-btn.subtab-active {
+    background: rgba(56, 189, 248, 0.16);
+    color: #38bdf8;
+    border-color: rgba(56, 189, 248, 0.4);
+}
+
+.settings-pill-btn {
+    background: rgba(255, 255, 255, 0.05);
+    color: #94a3b8;
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    border-radius: 8px;
+    padding: 3px 9px;
+    font-size: 10px;
+    font-weight: 600;
+    transition: all 150ms ease;
+}
+
+.settings-pill-btn:hover {
+    background: rgba(255, 255, 255, 0.12);
+    color: #f8fafc;
+}
+
+.settings-pill-btn.pill-choice-active {
+    background: rgba(56, 189, 248, 0.18);
+    color: #38bdf8;
+    border-color: rgba(56, 189, 248, 0.55);
+}
+
+.settings-module-tile {
+    background: rgba(255, 255, 255, 0.04);
+    border: 1px solid rgba(255, 255, 255, 0.07);
+    border-radius: 10px;
+    padding: 6px 10px;
+}
+
+.settings-module-label {
+    font-size: 12px;
+    font-weight: 600;
+    color: #e2e8f0;
+}
+
 /* Software Updates Section */
 .settings-update-btn {
     background: rgba(255, 255, 255, 0.08);
@@ -789,9 +846,10 @@ window {
     border-color: rgba(255, 255, 255, 0.28);
 }
 
+.settings-row-sub.settings-update-highlight,
 .settings-update-highlight {
-    color: #00ff9d !important;
-    font-weight: 700 !important;
+    color: #00ff9d;
+    font-weight: 700;
 }
 
 .settings-release-btn {

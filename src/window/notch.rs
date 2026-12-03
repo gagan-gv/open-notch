@@ -16,6 +16,8 @@ pub struct NotchWidget {
 
 impl NotchWidget {
     pub fn new(window: &ApplicationWindow, config: Config) -> Self {
+        let shared_cfg = Rc::new(RefCell::new(config));
+
         let root_box = GtkBox::new(Orientation::Vertical, 0);
         root_box.set_halign(Align::Center);
         root_box.set_valign(Align::Start);
@@ -25,7 +27,10 @@ impl NotchWidget {
         let pill_box = CenterBox::new();
         pill_box.set_halign(Align::Center);
         pill_box.set_valign(Align::Start);
-        pill_box.set_size_request(config.general.collapsed_width, config.general.collapsed_height);
+        {
+            let cfg = shared_cfg.borrow();
+            pill_box.set_size_request(cfg.general.collapsed_width, cfg.general.collapsed_height);
+        }
         pill_box.add_css_class("notch-pill");
 
         // Pill layout: [ Left Item: Icon + Text ] [ Center: Camera Dot ] [ Right Item: Text + Equalizer ]
@@ -151,6 +156,7 @@ impl NotchWidget {
         let is_animating_media = Rc::clone(&is_animating);
         let spotify_media = Rc::clone(&player_is_spotify);
         let pill_box_media = pill_box.clone();
+        let cfg_media_pill = Rc::clone(&shared_cfg);
 
         glib::timeout_add_local(Duration::from_millis(250), move || {
             let hovered = *is_hovered_media.borrow();
@@ -168,11 +174,25 @@ impl NotchWidget {
                 return glib::ControlFlow::Continue;
             }
 
+            let (en_media, en_drops, en_clip, en_pomo) = {
+                let cfg = cfg_media_pill.borrow();
+                (
+                    cfg.modules.enable_media,
+                    cfg.modules.enable_drops,
+                    cfg.modules.enable_clipboard,
+                    cfg.modules.enable_pomodoro,
+                )
+            };
+
             let pomo = crate::modules::pomodoro::get_current_pomodoro();
             let media = crate::modules::mpris::get_current_active_media();
-            let is_playing = media.as_ref().map(|m| m.is_playing).unwrap_or(false);
-            let drop_files = crate::modules::drop_shelf::get_shelf_files();
-            let is_copied = crate::modules::clipboard::get_last_copied_flash();
+            let is_playing = en_media && media.as_ref().map(|m| m.is_playing).unwrap_or(false);
+            let drop_files = if en_drops {
+                crate::modules::drop_shelf::get_shelf_files()
+            } else {
+                Vec::new()
+            };
+            let is_copied = en_clip && crate::modules::clipboard::get_last_copied_flash();
 
             if is_copied {
                 // Clipboard copy instant confirmation flash on resting pill
@@ -192,7 +212,7 @@ impl NotchWidget {
                 pill_box_media.add_css_class("clipboard-active");
                 *is_animating_media.borrow_mut() = false;
 
-            } else if pomo.is_running && is_playing {
+            } else if en_pomo && pomo.is_running && is_playing {
                 // Both Pomodoro & Music are active
                 left_icon_monitor.set_icon_name(Some("alarm-symbolic"));
 
@@ -223,7 +243,7 @@ impl NotchWidget {
                 }
                 *is_animating_media.borrow_mut() = true;
 
-            } else if pomo.is_running {
+            } else if en_pomo && pomo.is_running {
                 // Only Pomodoro is running
                 left_icon_monitor.set_icon_name(Some("alarm-symbolic"));
                 let title_str = match pomo.mode {
@@ -347,8 +367,34 @@ impl NotchWidget {
             glib::ControlFlow::Continue
         });
 
+        // Live layout sync closure when user tweaks Pill Width / Hover Delay in Settings
+        let on_layout_change: Rc<dyn Fn()> = {
+            let win_l = window.clone();
+            let pill_l = pill_box.clone();
+            let cfg_l = Rc::clone(&shared_cfg);
+            let hovered_l = Rc::clone(&is_hovered);
+            Rc::new(move || {
+                let cfg = cfg_l.borrow();
+                pill_l.set_size_request(cfg.general.collapsed_width, cfg.general.collapsed_height);
+                win_l.set_default_size(cfg.general.expanded_width, cfg.general.expanded_height);
+                super::position::position_x11_top_center(
+                    &win_l,
+                    cfg.general.expanded_width,
+                    cfg.general.expanded_height,
+                );
+                super::position::update_notch_input_region(
+                    &win_l,
+                    *hovered_l.borrow(),
+                    cfg.general.collapsed_width,
+                    cfg.general.collapsed_height,
+                    cfg.general.expanded_width,
+                    cfg.general.expanded_height,
+                );
+            })
+        };
+
         // Expanded Shelf with Modules
-        let modules = Rc::new(ModulesContainer::new(&config));
+        let modules = Rc::new(ModulesContainer::new(Rc::clone(&shared_cfg), on_layout_change));
         let revealer = Revealer::new();
         revealer.set_transition_type(RevealerTransitionType::SlideDown);
         revealer.set_transition_duration(180);
@@ -357,6 +403,18 @@ impl NotchWidget {
 
         root_box.append(&pill_box);
         root_box.append(&revealer);
+
+        let apply_input_region = |win: &ApplicationWindow, expanded: bool, cfg: &Rc<RefCell<Config>>| {
+            let c = cfg.borrow();
+            super::position::update_notch_input_region(
+                win,
+                expanded,
+                c.general.collapsed_width,
+                c.general.collapsed_height,
+                c.general.expanded_width,
+                c.general.expanded_height,
+            );
+        };
 
         // DropTarget on Resting Pill: Dragging a file over the notch immediately opens the Drop Shelf
         let pill_drop_target = gtk4::DropTarget::new(gtk4::gdk::FileList::static_type(), gtk4::gdk::DragAction::COPY);
@@ -367,7 +425,7 @@ impl NotchWidget {
         let is_animating_drop = Rc::clone(&is_animating);
         let revealer_drop = revealer.clone();
         let window_drop = window.clone();
-        let cfg_drop = config.clone();
+        let cfg_drop = Rc::clone(&shared_cfg);
         let modules_drop = Rc::clone(&modules);
 
         pill_drop_target.connect_enter(move |_target, _x, _y| {
@@ -382,14 +440,7 @@ impl NotchWidget {
             *is_animating_drop.borrow_mut() = false;
             revealer_drop.set_reveal_child(true);
             modules_drop.switch_to_drops();
-            super::position::update_notch_input_region(
-                &window_drop,
-                true,
-                cfg_drop.general.collapsed_width,
-                cfg_drop.general.collapsed_height,
-                cfg_drop.general.expanded_width,
-                cfg_drop.general.expanded_height,
-            );
+            apply_input_region(&window_drop, true, &cfg_drop);
             gtk4::gdk::DragAction::COPY
         });
 
@@ -424,7 +475,7 @@ impl NotchWidget {
         let revealer_enter = revealer.clone();
         let is_hovered_enter = Rc::clone(&is_hovered);
         let window_enter = window.clone();
-        let cfg_enter = config.clone();
+        let cfg_enter = Rc::clone(&shared_cfg);
         let left_pill_enter = left_pill_box.clone();
         let right_pill_enter = right_pill_box.clone();
         let pill_box_enter = pill_box.clone();
@@ -441,14 +492,7 @@ impl NotchWidget {
             pill_box_enter.remove_css_class("clipboard-active");
             *is_animating_enter.borrow_mut() = false;
             revealer_enter.set_reveal_child(true);
-            super::position::update_notch_input_region(
-                &window_enter,
-                true,
-                cfg_enter.general.collapsed_width,
-                cfg_enter.general.collapsed_height,
-                cfg_enter.general.expanded_width,
-                cfg_enter.general.expanded_height,
-            );
+            apply_input_region(&window_enter, true, &cfg_enter);
         });
 
         let is_hovered_motion = Rc::clone(&is_hovered);
@@ -460,38 +504,32 @@ impl NotchWidget {
         let is_hovered_scroll = Rc::clone(&is_hovered);
         let revealer_scroll = revealer.clone();
         let window_scroll = window.clone();
-        let cfg_scroll = config.clone();
+        let cfg_scroll = Rc::clone(&shared_cfg);
 
         scroll_ctrl.connect_scroll(move |_, _dx, _dy| {
             *is_hovered_scroll.borrow_mut() = true;
             revealer_scroll.set_reveal_child(true);
-            super::position::update_notch_input_region(
-                &window_scroll,
-                true,
-                cfg_scroll.general.collapsed_width,
-                cfg_scroll.general.collapsed_height,
-                cfg_scroll.general.expanded_width,
-                cfg_scroll.general.expanded_height,
-            );
+            apply_input_region(&window_scroll, true, &cfg_scroll);
             glib::Propagation::Proceed
         });
 
         let is_hovered_leave = Rc::clone(&is_hovered);
         let revealer_leave = revealer.clone();
         let window_leave = window.clone();
-        let cfg_leave = config.clone();
+        let cfg_leave = Rc::clone(&shared_cfg);
         let motion_ctrl_leave = motion_ctrl.clone();
 
         motion_ctrl.connect_leave(move |_| {
             let is_hovered_check = Rc::clone(&is_hovered_leave);
             let revealer_check = revealer_leave.clone();
             let window_check = window_leave.clone();
-            let cfg_check = cfg_leave.clone();
+            let cfg_check = Rc::clone(&cfg_leave);
             let ctrl_check = motion_ctrl_leave.clone();
+            let debounce_ms = cfg_leave.borrow().general.hover_debounce_ms;
 
             // Debounce before collapsing
             glib::timeout_add_local_once(
-                Duration::from_millis(cfg_leave.general.hover_debounce_ms),
+                Duration::from_millis(debounce_ms),
                 move || {
                     // If pointer is still inside the notch (or clicking interactive children), do not close
                     if ctrl_check.contains_pointer() {
@@ -510,15 +548,7 @@ impl NotchWidget {
 
                     *is_hovered_check.borrow_mut() = false;
                     revealer_check.set_reveal_child(false);
-
-                    super::position::update_notch_input_region(
-                        &window_check,
-                        false,
-                        cfg_check.general.collapsed_width,
-                        cfg_check.general.collapsed_height,
-                        cfg_check.general.expanded_width,
-                        cfg_check.general.expanded_height,
-                    );
+                    apply_input_region(&window_check, false, &cfg_check);
                 },
             );
         });
@@ -527,22 +557,14 @@ impl NotchWidget {
         let is_hovered_active = Rc::clone(&is_hovered);
         let revealer_active = revealer.clone();
         let window_active = window.clone();
-        let cfg_active = config.clone();
+        let cfg_active = Rc::clone(&shared_cfg);
         let ctrl_active = motion_ctrl.clone();
 
         window.connect_is_active_notify(move |win| {
             if !win.is_active() && !ctrl_active.contains_pointer() {
                 *is_hovered_active.borrow_mut() = false;
                 revealer_active.set_reveal_child(false);
-
-                super::position::update_notch_input_region(
-                    &window_active,
-                    false,
-                    cfg_active.general.collapsed_width,
-                    cfg_active.general.collapsed_height,
-                    cfg_active.general.expanded_width,
-                    cfg_active.general.expanded_height,
-                );
+                apply_input_region(&window_active, false, &cfg_active);
             }
         });
 
@@ -550,22 +572,14 @@ impl NotchWidget {
         let key_ctrl = gtk4::EventControllerKey::new();
         let revealer_esc = revealer.clone();
         let window_esc = window.clone();
-        let cfg_esc = config.clone();
+        let cfg_esc = Rc::clone(&shared_cfg);
         let is_hovered_esc = Rc::clone(&is_hovered);
 
         key_ctrl.connect_key_pressed(move |_, key, _, _| {
             if key == gtk4::gdk::Key::Escape {
                 *is_hovered_esc.borrow_mut() = false;
                 revealer_esc.set_reveal_child(false);
-
-                super::position::update_notch_input_region(
-                    &window_esc,
-                    false,
-                    cfg_esc.general.collapsed_width,
-                    cfg_esc.general.collapsed_height,
-                    cfg_esc.general.expanded_width,
-                    cfg_esc.general.expanded_height,
-                );
+                apply_input_region(&window_esc, false, &cfg_esc);
                 glib::Propagation::Stop
             } else {
                 glib::Propagation::Proceed

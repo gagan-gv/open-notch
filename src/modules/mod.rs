@@ -17,7 +17,10 @@ use pomodoro::PomodoroWidget;
 
 use crate::config::Config;
 use gtk4::prelude::*;
-use gtk4::{Align, Box as GtkBox, Button, Image, Label, Orientation, Separator, Stack, Switch};
+use gtk4::{
+    Align, Box as GtkBox, Button, Grid, Image, Label, Orientation, Separator, Stack, Switch,
+};
+use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -34,7 +37,7 @@ pub struct ModulesContainer {
 }
 
 impl ModulesContainer {
-    pub fn new(config: &Config) -> Self {
+    pub fn new(shared_cfg: Rc<RefCell<Config>>, on_layout_change: Rc<dyn Fn()>) -> Self {
         let container = GtkBox::new(Orientation::Vertical, 6);
         container.add_css_class("modules-container");
 
@@ -49,7 +52,7 @@ impl ModulesContainer {
         });
 
         // ------------------------------------------------------------------
-        // Top Navigation & Status Bar (Matching Screenshot)
+        // Top Navigation & Status Bar
         // ------------------------------------------------------------------
         let top_bar = GtkBox::new(Orientation::Horizontal, 8);
         top_bar.add_css_class("notch-top-bar");
@@ -59,13 +62,8 @@ impl ModulesContainer {
         nav_box.set_halign(Align::Start);
         nav_box.set_valign(Align::Center);
 
-        let home_icon = Image::from_icon_name("go-home-symbolic");
-        home_icon.set_pixel_size(15);
-        let home_btn = Button::new();
-        home_btn.set_child(Some(&home_icon));
-        home_btn.add_css_class("top-nav-btn");
+        let home_btn = make_nav_btn("go-home-symbolic", "Dashboard (Media & Schedule)");
         home_btn.add_css_class("top-nav-active");
-        home_btn.set_tooltip_text(Some("Dashboard (Media & Schedule)"));
 
         let drops_box = GtkBox::new(Orientation::Horizontal, 4);
         drops_box.set_valign(Align::Center);
@@ -81,26 +79,9 @@ impl ModulesContainer {
         drops_btn.add_css_class("top-nav-btn");
         drops_btn.set_tooltip_text(Some("Drop Shelf (File Transit Tray)"));
 
-        let clip_icon = Image::from_icon_name("edit-copy-symbolic");
-        clip_icon.set_pixel_size(15);
-        let clip_btn = Button::new();
-        clip_btn.set_child(Some(&clip_icon));
-        clip_btn.add_css_class("top-nav-btn");
-        clip_btn.set_tooltip_text(Some("Clipboard History"));
-
-        let focus_icon = Image::from_icon_name("alarm-symbolic");
-        focus_icon.set_pixel_size(15);
-        let focus_btn = Button::new();
-        focus_btn.set_child(Some(&focus_icon));
-        focus_btn.add_css_class("top-nav-btn");
-        focus_btn.set_tooltip_text(Some("Focus Timer"));
-
-        let notes_icon = Image::from_icon_name("document-edit-symbolic");
-        notes_icon.set_pixel_size(15);
-        let notes_btn = Button::new();
-        notes_btn.set_child(Some(&notes_icon));
-        notes_btn.add_css_class("top-nav-btn");
-        notes_btn.set_tooltip_text(Some("Quick Notes"));
+        let clip_btn = make_nav_btn("edit-copy-symbolic", "Clipboard History");
+        let focus_btn = make_nav_btn("alarm-symbolic", "Focus Timer");
+        let notes_btn = make_nav_btn("document-edit-symbolic", "Quick Notes");
 
         nav_box.append(&home_btn);
         nav_box.append(&drops_btn);
@@ -108,7 +89,7 @@ impl ModulesContainer {
         nav_box.append(&focus_btn);
         nav_box.append(&notes_btn);
 
-        // Top Right: Live Battery Indicator with Symbolic Battery Icon
+        // Top Right: Live Battery Indicator + Settings Button
         let right_box = GtkBox::new(Orientation::Horizontal, 8);
         right_box.set_halign(Align::End);
         right_box.set_valign(Align::Center);
@@ -129,13 +110,11 @@ impl ModulesContainer {
         battery_box.append(&battery_icon);
         battery_box.append(&battery_label);
 
-        // Read real battery info immediately
         if let Some((pct, charging)) = dashboard::get_battery_info() {
             battery_label.set_text(&format!("{}%", pct));
             battery_icon.set_icon_name(Some(get_battery_icon_name(pct, charging)));
         }
 
-        // Live battery poller every 15 seconds
         let bat_update_lbl = battery_label.clone();
         let bat_update_ico = battery_icon.clone();
         glib::timeout_add_local(Duration::from_secs(15), move || {
@@ -146,7 +125,6 @@ impl ModulesContainer {
             glib::ControlFlow::Continue
         });
 
-        // Drop Shelf file count badge updater on drops_btn (every 500ms)
         let drops_badge_poller = drops_badge.clone();
         let drops_btn_poller = drops_btn.clone();
         glib::timeout_add_local(Duration::from_millis(500), move || {
@@ -164,7 +142,6 @@ impl ModulesContainer {
 
         right_box.append(&battery_box);
 
-        // Settings Button near battery icon
         let settings_icon = Image::from_icon_name("preferences-system-symbolic");
         settings_icon.set_pixel_size(14);
         let settings_btn = Button::new();
@@ -184,169 +161,123 @@ impl ModulesContainer {
         stack.set_transition_type(gtk4::StackTransitionType::Crossfade);
         stack.set_transition_duration(200);
 
-        // 1. Dashboard View
-        let dashboard_widget = DashboardWidget::new(&mpris_widget);
+        let dashboard_widget = DashboardWidget::new(&mpris_widget, Rc::clone(&shared_cfg));
         stack.add_named(&dashboard_widget.container, Some("dashboard"));
-
-        // 2. Drop Shelf View (File Transit Tray)
         stack.add_named(&drop_shelf_widget.container, Some("drops"));
-
-        // 3. Clipboard History View
         stack.add_named(&clipboard_widget.container, Some("clipboard"));
 
-        // 4. Focus / Pomodoro View
-        let pomodoro_widget = PomodoroWidget::new(
-            config.pomodoro.work_duration_min,
-            config.pomodoro.break_duration_min,
-        );
+        let (work_min, break_min) = {
+            let cfg = shared_cfg.borrow();
+            (cfg.pomodoro.work_duration_min, cfg.pomodoro.break_duration_min)
+        };
+        let pomodoro_widget = PomodoroWidget::new(work_min, break_min);
         stack.add_named(&pomodoro_widget.container, Some("pomodoro"));
 
-        // 5. Notes View
         let notes_widget = NotesWidget::new();
         stack.add_named(&notes_widget.container, Some("notes"));
 
-        // 6. Standalone Full Calendar view (optional)
         let calendar_widget = CalendarWidget::new();
         stack.add_named(&calendar_widget.container, Some("calendar"));
 
-        // 7. Settings View (In-shelf Preferences)
-        let settings_view = build_settings_view(&settings_btn);
-        stack.add_named(&settings_view, Some("settings"));
+        let nav_buttons = vec![
+            home_btn.clone(),
+            drops_btn.clone(),
+            clip_btn.clone(),
+            focus_btn.clone(),
+            notes_btn.clone(),
+            settings_btn.clone(),
+        ];
 
-        // Set default screen to dashboard (matching screenshot)
+        let sync_nav_visibility: Rc<dyn Fn()> = {
+            let cfg_ref = Rc::clone(&shared_cfg);
+            let d_btn = drops_btn.clone();
+            let c_btn = clip_btn.clone();
+            let f_btn = focus_btn.clone();
+            let n_btn = notes_btn.clone();
+            Rc::new(move || {
+                let cfg = cfg_ref.borrow();
+                d_btn.set_visible(cfg.modules.enable_drops);
+                c_btn.set_visible(cfg.modules.enable_clipboard);
+                f_btn.set_visible(cfg.modules.enable_pomodoro);
+                n_btn.set_visible(cfg.modules.enable_notes);
+            })
+        };
+        sync_nav_visibility();
+
+        let settings_view = build_settings_view(
+            &settings_btn,
+            Rc::clone(&shared_cfg),
+            Rc::clone(&sync_nav_visibility),
+            Rc::clone(&on_layout_change),
+        );
+        stack.add_named(&settings_view, Some("settings"));
         stack.set_visible_child_name("dashboard");
 
-        // Nav button click handlers
-        let stack_home = stack.clone();
-        let hb = home_btn.clone();
-        let db = drops_btn.clone();
-        let cb = clip_btn.clone();
-        let fb = focus_btn.clone();
-        let nb = notes_btn.clone();
-        let sb = settings_btn.clone();
-        home_btn.connect_clicked(move |_| {
-            stack_home.set_visible_child_name("dashboard");
-            hb.add_css_class("top-nav-active");
-            db.remove_css_class("top-nav-active");
-            cb.remove_css_class("top-nav-active");
-            fb.remove_css_class("top-nav-active");
-            nb.remove_css_class("top-nav-active");
-            sb.remove_css_class("top-nav-active");
-        });
+        // Unified tab switcher helper
+        let select_tab = |btn: &Button, page: &'static str| {
+            let stack_c = stack.clone();
+            let btn_c = btn.clone();
+            let all_btns = nav_buttons.clone();
+            move || {
+                stack_c.set_visible_child_name(page);
+                for b in &all_btns {
+                    b.remove_css_class("top-nav-active");
+                }
+                btn_c.add_css_class("top-nav-active");
+            }
+        };
 
-        let stack_drops = stack.clone();
-        let hb_d = home_btn.clone();
-        let db_d = drops_btn.clone();
-        let cb_d = clip_btn.clone();
-        let fb_d = focus_btn.clone();
-        let nb_d = notes_btn.clone();
-        let sb_d = settings_btn.clone();
+        let on_home = select_tab(&home_btn, "dashboard");
+        home_btn.connect_clicked(move |_| on_home());
+
+        let on_drops = select_tab(&drops_btn, "drops");
         let drop_shelf_refresh = drop_shelf_widget.refresh_ui_fn.clone();
         drops_btn.connect_clicked(move |_| {
-            stack_drops.set_visible_child_name("drops");
-            db_d.add_css_class("top-nav-active");
-            hb_d.remove_css_class("top-nav-active");
-            cb_d.remove_css_class("top-nav-active");
-            fb_d.remove_css_class("top-nav-active");
-            nb_d.remove_css_class("top-nav-active");
-            sb_d.remove_css_class("top-nav-active");
+            on_drops();
             drop_shelf_refresh();
         });
 
-        let stack_clip = stack.clone();
-        let hb_c = home_btn.clone();
-        let db_c = drops_btn.clone();
-        let cb_c = clip_btn.clone();
-        let fb_c = focus_btn.clone();
-        let nb_c = notes_btn.clone();
-        let sb_c = settings_btn.clone();
+        let on_clip = select_tab(&clip_btn, "clipboard");
         let clip_refresh_click = clipboard_widget.refresh_ui_fn.clone();
         clip_btn.connect_clicked(move |_| {
-            stack_clip.set_visible_child_name("clipboard");
-            cb_c.add_css_class("top-nav-active");
-            hb_c.remove_css_class("top-nav-active");
-            db_c.remove_css_class("top-nav-active");
-            fb_c.remove_css_class("top-nav-active");
-            nb_c.remove_css_class("top-nav-active");
-            sb_c.remove_css_class("top-nav-active");
+            on_clip();
             clip_refresh_click();
         });
 
-        let stack_focus = stack.clone();
-        let hb2 = home_btn.clone();
-        let db2 = drops_btn.clone();
-        let cb2 = clip_btn.clone();
-        let fb2 = focus_btn.clone();
-        let nb2 = notes_btn.clone();
-        let sb2 = settings_btn.clone();
-        focus_btn.connect_clicked(move |_| {
-            stack_focus.set_visible_child_name("pomodoro");
-            fb2.add_css_class("top-nav-active");
-            hb2.remove_css_class("top-nav-active");
-            db2.remove_css_class("top-nav-active");
-            cb2.remove_css_class("top-nav-active");
-            nb2.remove_css_class("top-nav-active");
-            sb2.remove_css_class("top-nav-active");
-        });
+        let on_focus = select_tab(&focus_btn, "pomodoro");
+        focus_btn.connect_clicked(move |_| on_focus());
 
-        let stack_notes = stack.clone();
-        let hb3 = home_btn.clone();
-        let db3 = drops_btn.clone();
-        let cb3 = clip_btn.clone();
-        let fb3 = focus_btn.clone();
-        let nb3 = notes_btn.clone();
-        let sb3 = settings_btn.clone();
+        let on_notes = select_tab(&notes_btn, "notes");
         let notes_tv = notes_widget.text_view.clone();
         notes_btn.connect_clicked(move |_| {
-            stack_notes.set_visible_child_name("notes");
-            nb3.add_css_class("top-nav-active");
-            hb3.remove_css_class("top-nav-active");
-            db3.remove_css_class("top-nav-active");
-            cb3.remove_css_class("top-nav-active");
-            fb3.remove_css_class("top-nav-active");
-            sb3.remove_css_class("top-nav-active");
+            on_notes();
             notes_tv.grab_focus();
             crate::window::position::grab_x11_input_focus();
         });
 
-        // Settings button click handler
         let stack_set = stack.clone();
+        let all_set = nav_buttons.clone();
         let hb_s = home_btn.clone();
-        let db_s = drops_btn.clone();
-        let cb_s = clip_btn.clone();
-        let fb_s = focus_btn.clone();
-        let nb_s = notes_btn.clone();
         let sb_s = settings_btn.clone();
         settings_btn.connect_clicked(move |_| {
             if stack_set.visible_child_name().as_deref() == Some("settings") {
                 stack_set.set_visible_child_name("dashboard");
-                sb_s.remove_css_class("top-nav-active");
+                for b in &all_set {
+                    b.remove_css_class("top-nav-active");
+                }
                 hb_s.add_css_class("top-nav-active");
             } else {
                 stack_set.set_visible_child_name("settings");
+                for b in &all_set {
+                    b.remove_css_class("top-nav-active");
+                }
                 sb_s.add_css_class("top-nav-active");
-                hb_s.remove_css_class("top-nav-active");
-                db_s.remove_css_class("top-nav-active");
-                cb_s.remove_css_class("top-nav-active");
-                fb_s.remove_css_class("top-nav-active");
-                nb_s.remove_css_class("top-nav-active");
             }
         });
 
-        // Switch to drops closure for external caller (e.g. pill drag-over)
-        let stack_ext = stack.clone();
-        let hb_ext = home_btn.clone();
-        let db_ext = drops_btn.clone();
-        let cb_ext = clip_btn.clone();
-        let fb_ext = focus_btn.clone();
-        let nb_ext = notes_btn.clone();
+        let on_drops_ext = select_tab(&drops_btn, "drops");
         let switch_to_drops_fn: Rc<dyn Fn()> = Rc::new(move || {
-            stack_ext.set_visible_child_name("drops");
-            db_ext.add_css_class("top-nav-active");
-            hb_ext.remove_css_class("top-nav-active");
-            cb_ext.remove_css_class("top-nav-active");
-            fb_ext.remove_css_class("top-nav-active");
-            nb_ext.remove_css_class("top-nav-active");
+            on_drops_ext();
         });
 
         container.append(&top_bar);
@@ -365,6 +296,16 @@ impl ModulesContainer {
     pub fn switch_to_drops(&self) {
         (self.switch_to_drops_fn)();
     }
+}
+
+fn make_nav_btn(icon_name: &str, tooltip: &str) -> Button {
+    let icon = Image::from_icon_name(icon_name);
+    icon.set_pixel_size(15);
+    let btn = Button::new();
+    btn.set_child(Some(&icon));
+    btn.add_css_class("top-nav-btn");
+    btn.set_tooltip_text(Some(tooltip));
+    btn
 }
 
 fn get_battery_icon_name(pct: u32, charging: bool) -> &'static str {
@@ -395,28 +336,146 @@ fn get_battery_icon_name(pct: u32, charging: bool) -> &'static str {
     }
 }
 
-fn build_settings_view(settings_btn: &Button) -> GtkBox {
-    let container = GtkBox::new(Orientation::Vertical, 10);
+fn make_setting_row_shell(icon_name: &str, title: &str, subtitle: &str) -> (GtkBox, GtkBox) {
+    let row = GtkBox::new(Orientation::Horizontal, 10);
+    row.set_valign(Align::Center);
+    row.set_halign(Align::Fill);
+    row.add_css_class("settings-item-row");
+
+    let icon = Image::from_icon_name(icon_name);
+    icon.set_pixel_size(15);
+    icon.add_css_class("settings-row-icon");
+
+    let text_col = GtkBox::new(Orientation::Vertical, 1);
+    text_col.set_halign(Align::Start);
+    text_col.set_hexpand(true);
+
+    let title_lbl = Label::new(Some(title));
+    title_lbl.add_css_class("settings-row-label");
+    title_lbl.set_halign(Align::Start);
+
+    let desc_lbl = Label::new(Some(subtitle));
+    desc_lbl.add_css_class("settings-row-sub");
+    desc_lbl.set_halign(Align::Start);
+
+    text_col.append(&title_lbl);
+    text_col.append(&desc_lbl);
+
+    row.append(&icon);
+    row.append(&text_col);
+    (row, text_col)
+}
+
+fn make_pill_selector<T: Copy + PartialEq + 'static>(
+    options: &[(&str, T)],
+    initial: T,
+    on_select: Rc<dyn Fn(T)>,
+) -> GtkBox {
+    let pill_group = GtkBox::new(Orientation::Horizontal, 4);
+    pill_group.set_valign(Align::Center);
+
+    let buttons: Rc<RefCell<Vec<Button>>> = Rc::new(RefCell::new(Vec::with_capacity(options.len())));
+
+    for &(label, value) in options {
+        let btn = Button::with_label(label);
+        btn.add_css_class("settings-pill-btn");
+        if value == initial {
+            btn.add_css_class("pill-choice-active");
+        }
+        buttons.borrow_mut().push(btn.clone());
+
+        let btns_ref = Rc::clone(&buttons);
+        let cb = Rc::clone(&on_select);
+        btn.connect_clicked(move |clicked| {
+            for b in btns_ref.borrow().iter() {
+                b.remove_css_class("pill-choice-active");
+            }
+            clicked.add_css_class("pill-choice-active");
+            cb(value);
+        });
+
+        pill_group.append(&btn);
+    }
+
+    pill_group
+}
+
+fn make_compact_module_toggle(
+    icon_name: &str,
+    label: &str,
+    initial: bool,
+    on_toggle: impl Fn(bool) + 'static,
+) -> GtkBox {
+    let card = GtkBox::new(Orientation::Horizontal, 8);
+    card.set_valign(Align::Center);
+    card.set_halign(Align::Fill);
+    card.set_hexpand(true);
+    card.add_css_class("settings-module-tile");
+
+    let icon = Image::from_icon_name(icon_name);
+    icon.set_pixel_size(14);
+    icon.add_css_class("settings-row-icon");
+
+    let lbl = Label::new(Some(label));
+    lbl.add_css_class("settings-module-label");
+    lbl.set_halign(Align::Start);
+    lbl.set_hexpand(true);
+
+    let sw = Switch::new();
+    sw.set_valign(Align::Center);
+    sw.add_css_class("settings-switch");
+    sw.set_active(initial);
+    sw.connect_state_set(move |_, active| {
+        on_toggle(active);
+        glib::Propagation::Proceed
+    });
+
+    card.append(&icon);
+    card.append(&lbl);
+    card.append(&sw);
+    card
+}
+
+fn build_settings_view(
+    settings_btn: &Button,
+    shared_cfg: Rc<RefCell<Config>>,
+    sync_nav_visibility: Rc<dyn Fn()>,
+    on_layout_change: Rc<dyn Fn()>,
+) -> GtkBox {
+    let container = GtkBox::new(Orientation::Vertical, 6);
     container.set_valign(Align::Center);
     container.set_halign(Align::Center);
     container.set_hexpand(true);
     container.set_vexpand(true);
-    container.set_size_request(450, -1);
+    container.set_size_request(560, -1);
     container.add_css_class("settings-view-card");
 
-    // 1. Header: [ Preferences ] [ v0.2.0 ]
+    // 1. Header: [ Preferences ]   [ General | Modules | Appearance ]   [ v0.2.0 ]
     let header_row = GtkBox::new(Orientation::Horizontal, 8);
     header_row.set_valign(Align::Center);
     header_row.set_halign(Align::Fill);
 
     let title_icon = Image::from_icon_name("preferences-system-symbolic");
-    title_icon.set_pixel_size(16);
+    title_icon.set_pixel_size(15);
     title_icon.add_css_class("settings-header-icon");
 
-    let title_lbl = Label::new(Some("OpenNotch Preferences"));
+    let title_lbl = Label::new(Some("Preferences"));
     title_lbl.add_css_class("settings-header-title");
     title_lbl.set_halign(Align::Start);
-    title_lbl.set_hexpand(true);
+
+    // Subtab switcher
+    let subtab_bar = GtkBox::new(Orientation::Horizontal, 4);
+    subtab_bar.set_halign(Align::Center);
+    subtab_bar.set_hexpand(true);
+
+    let gen_tab_btn = Button::with_label("General");
+    let mod_tab_btn = Button::with_label("Modules");
+    let app_tab_btn = Button::with_label("Appearance");
+    for b in [&gen_tab_btn, &mod_tab_btn, &app_tab_btn] {
+        b.add_css_class("settings-subtab-btn");
+        subtab_bar.append(b);
+    }
+    gen_tab_btn.add_css_class("subtab-active");
 
     let cur_ver_str = format!("v{}", crate::updater::CURRENT_VERSION);
     let version_badge = Label::new(Some(&cur_ver_str));
@@ -424,67 +483,75 @@ fn build_settings_view(settings_btn: &Button) -> GtkBox {
 
     header_row.append(&title_icon);
     header_row.append(&title_lbl);
+    header_row.append(&subtab_bar);
     header_row.append(&version_badge);
 
-    // Separator
     let sep1 = Separator::new(Orientation::Horizontal);
     sep1.add_css_class("settings-separator");
 
-    // 2. Autostart Setting Row (Enabled by default)
-    let autostart_row = GtkBox::new(Orientation::Horizontal, 12);
-    autostart_row.set_valign(Align::Center);
-    autostart_row.set_halign(Align::Fill);
-    autostart_row.add_css_class("settings-item-row");
+    let sub_stack = Stack::new();
+    sub_stack.set_transition_type(gtk4::StackTransitionType::Crossfade);
+    sub_stack.set_transition_duration(140);
 
-    let auto_icon = Image::from_icon_name("system-run-symbolic");
-    auto_icon.set_pixel_size(16);
-    auto_icon.add_css_class("settings-row-icon");
+    // ------------------------------------------------------------------
+    // Tab 1: General (Autostart, Hover Delay, Updates, Quit)
+    // ------------------------------------------------------------------
+    let general_page = GtkBox::new(Orientation::Vertical, 6);
 
-    let text_col = GtkBox::new(Orientation::Vertical, 2);
-    text_col.set_halign(Align::Start);
-    text_col.set_hexpand(true);
-
-    let auto_title = Label::new(Some("Start at Login"));
-    auto_title.add_css_class("settings-row-label");
-    auto_title.set_halign(Align::Start);
-
-    let auto_desc = Label::new(Some("Launch OpenNotch automatically when you log in"));
-    auto_desc.add_css_class("settings-row-sub");
-    auto_desc.set_halign(Align::Start);
-
-    text_col.append(&auto_title);
-    text_col.append(&auto_desc);
-
+    // Autostart Row
+    let (autostart_row, _) = make_setting_row_shell(
+        "system-run-symbolic",
+        "Start at Login",
+        "Launch OpenNotch automatically on boot",
+    );
     let autostart_switch = Switch::new();
     autostart_switch.set_valign(Align::Center);
     autostart_switch.add_css_class("settings-switch");
-    let is_on = crate::config::is_autostart_enabled();
-    autostart_switch.set_active(is_on);
-
-    autostart_switch.connect_state_set(|_, active| {
+    autostart_switch.set_active(crate::config::is_autostart_enabled());
+    let cfg_auto = Rc::clone(&shared_cfg);
+    autostart_switch.connect_state_set(move |_, active| {
         crate::config::set_autostart_enabled(active);
+        cfg_auto.borrow_mut().general.autostart = active;
         glib::Propagation::Proceed
     });
-
-    autostart_row.append(&auto_icon);
-    autostart_row.append(&text_col);
     autostart_row.append(&autostart_switch);
 
-    // Separator
-    let sep2 = Separator::new(Orientation::Horizontal);
-    sep2.add_css_class("settings-separator");
+    // Hover Collapse Delay Row
+    let (debounce_row, _) = make_setting_row_shell(
+        "preferences-desktop-accessibility-symbolic",
+        "Hover Collapse Delay",
+        "Wait time before sliding closed",
+    );
+    let current_debounce = shared_cfg.borrow().general.hover_debounce_ms;
+    let debounce_selector = make_pill_selector(
+        &[("150ms", 150u64), ("300ms", 300), ("500ms", 500), ("750ms", 750)],
+        current_debounce,
+        {
+            let cfg_ref = Rc::clone(&shared_cfg);
+            let layout_cb = Rc::clone(&on_layout_change);
+            Rc::new(move |ms| {
+                {
+                    let mut cfg = cfg_ref.borrow_mut();
+                    cfg.general.hover_debounce_ms = ms;
+                    cfg.save();
+                }
+                layout_cb();
+            })
+        },
+    );
+    debounce_row.append(&debounce_selector);
 
-    // 3. Updates Row
-    let update_row = GtkBox::new(Orientation::Horizontal, 12);
+    // Updates Row
+    let update_row = GtkBox::new(Orientation::Horizontal, 10);
     update_row.set_valign(Align::Center);
     update_row.set_halign(Align::Fill);
     update_row.add_css_class("settings-item-row");
 
     let update_icon = Image::from_icon_name("software-update-available-symbolic");
-    update_icon.set_pixel_size(16);
+    update_icon.set_pixel_size(15);
     update_icon.add_css_class("settings-row-icon");
 
-    let update_text_col = GtkBox::new(Orientation::Vertical, 2);
+    let update_text_col = GtkBox::new(Orientation::Vertical, 1);
     update_text_col.set_halign(Align::Start);
     update_text_col.set_hexpand(true);
 
@@ -508,12 +575,10 @@ fn build_settings_view(settings_btn: &Button) -> GtkBox {
     update_row.append(&update_text_col);
     update_row.append(&check_btn);
 
-    // Action button row (dynamically populated when update found)
     let details_row = GtkBox::new(Orientation::Horizontal, 8);
     details_row.set_halign(Align::End);
     details_row.set_visible(false);
 
-    // Check updates callback
     let s_lbl = update_sub.clone();
     let c_btn = check_btn.clone();
     let d_row = details_row.clone();
@@ -602,7 +667,6 @@ fn build_settings_view(settings_btn: &Button) -> GtkBox {
         tc();
     });
 
-    // Auto-check once daily on startup
     if crate::updater::should_auto_check(24) {
         let tc_auto = trigger_check.clone();
         glib::timeout_add_local_once(std::time::Duration::from_millis(1500), move || {
@@ -610,11 +674,10 @@ fn build_settings_view(settings_btn: &Button) -> GtkBox {
         });
     }
 
-    // Separator
-    let sep3 = Separator::new(Orientation::Horizontal);
-    sep3.add_css_class("settings-separator");
+    let sep_gen = Separator::new(Orientation::Horizontal);
+    sep_gen.add_css_class("settings-separator");
 
-    // 4. Actions & Info Row: [ Linux Dynamic Island ] [ Quit OpenNotch ]
+    // Bottom Actions Row
     let actions_row = GtkBox::new(Orientation::Horizontal, 10);
     actions_row.set_valign(Align::Center);
     actions_row.set_halign(Align::Fill);
@@ -627,7 +690,7 @@ fn build_settings_view(settings_btn: &Button) -> GtkBox {
     info_icon.set_pixel_size(14);
     info_icon.add_css_class("settings-info-icon");
 
-    let info_lbl = Label::new(Some("Linux Dynamic Island"));
+    let info_lbl = Label::new(Some("Stored locally in ~/.config/open-notch/"));
     info_lbl.add_css_class("settings-info-text");
 
     info_box.append(&info_icon);
@@ -654,14 +717,253 @@ fn build_settings_view(settings_btn: &Button) -> GtkBox {
     actions_row.append(&info_box);
     actions_row.append(&quit_btn);
 
+    general_page.append(&autostart_row);
+    general_page.append(&debounce_row);
+    general_page.append(&update_row);
+    general_page.append(&details_row);
+    general_page.append(&sep_gen);
+    general_page.append(&actions_row);
+
+    // ------------------------------------------------------------------
+    // Tab 2: Modules (Live visibility toggles for Shelf & Dashboard)
+    // ------------------------------------------------------------------
+    let modules_page = GtkBox::new(Orientation::Vertical, 8);
+    modules_page.set_valign(Align::Center);
+
+    let mod_grid = Grid::new();
+    mod_grid.set_row_spacing(8);
+    mod_grid.set_column_spacing(10);
+    mod_grid.set_column_homogeneous(true);
+
+    let cfg_snap = shared_cfg.borrow().modules.clone();
+
+    let t_media = make_compact_module_toggle(
+        "audio-x-generic-symbolic",
+        "Media Player",
+        cfg_snap.enable_media,
+        {
+            let cfg_ref = Rc::clone(&shared_cfg);
+            move |active| {
+                let mut cfg = cfg_ref.borrow_mut();
+                cfg.modules.enable_media = active;
+                cfg.save();
+            }
+        },
+    );
+    let t_cal = make_compact_module_toggle(
+        "x-office-calendar-symbolic",
+        "Calendar",
+        cfg_snap.enable_calendar,
+        {
+            let cfg_ref = Rc::clone(&shared_cfg);
+            move |active| {
+                let mut cfg = cfg_ref.borrow_mut();
+                cfg.modules.enable_calendar = active;
+                cfg.save();
+            }
+        },
+    );
+    let t_drops = make_compact_module_toggle(
+        "folder-download-symbolic",
+        "Drop Shelf",
+        cfg_snap.enable_drops,
+        {
+            let cfg_ref = Rc::clone(&shared_cfg);
+            let sync_cb = Rc::clone(&sync_nav_visibility);
+            move |active| {
+                {
+                    let mut cfg = cfg_ref.borrow_mut();
+                    cfg.modules.enable_drops = active;
+                    cfg.save();
+                }
+                sync_cb();
+            }
+        },
+    );
+    let t_clip = make_compact_module_toggle(
+        "edit-copy-symbolic",
+        "Clipboard",
+        cfg_snap.enable_clipboard,
+        {
+            let cfg_ref = Rc::clone(&shared_cfg);
+            let sync_cb = Rc::clone(&sync_nav_visibility);
+            move |active| {
+                {
+                    let mut cfg = cfg_ref.borrow_mut();
+                    cfg.modules.enable_clipboard = active;
+                    cfg.save();
+                }
+                sync_cb();
+            }
+        },
+    );
+    let t_pomo = make_compact_module_toggle(
+        "alarm-symbolic",
+        "Focus Timer",
+        cfg_snap.enable_pomodoro,
+        {
+            let cfg_ref = Rc::clone(&shared_cfg);
+            let sync_cb = Rc::clone(&sync_nav_visibility);
+            move |active| {
+                {
+                    let mut cfg = cfg_ref.borrow_mut();
+                    cfg.modules.enable_pomodoro = active;
+                    cfg.save();
+                }
+                sync_cb();
+            }
+        },
+    );
+    let t_notes = make_compact_module_toggle(
+        "document-edit-symbolic",
+        "Quick Notes",
+        cfg_snap.enable_notes,
+        {
+            let cfg_ref = Rc::clone(&shared_cfg);
+            let sync_cb = Rc::clone(&sync_nav_visibility);
+            move |active| {
+                {
+                    let mut cfg = cfg_ref.borrow_mut();
+                    cfg.modules.enable_notes = active;
+                    cfg.save();
+                }
+                sync_cb();
+            }
+        },
+    );
+
+    mod_grid.attach(&t_media, 0, 0, 1, 1);
+    mod_grid.attach(&t_cal, 1, 0, 1, 1);
+    mod_grid.attach(&t_drops, 0, 1, 1, 1);
+    mod_grid.attach(&t_clip, 1, 1, 1, 1);
+    mod_grid.attach(&t_pomo, 0, 2, 1, 1);
+    mod_grid.attach(&t_notes, 1, 2, 1, 1);
+
+    let mod_hint = Label::new(Some("Toggle tabs and dashboard widgets instantly"));
+    mod_hint.add_css_class("settings-info-text");
+    mod_hint.set_halign(Align::Center);
+
+    modules_page.append(&mod_grid);
+    modules_page.append(&mod_hint);
+
+    // ------------------------------------------------------------------
+    // Tab 3: Appearance (Accent Theme, Pill Width, Shelf Opacity)
+    // ------------------------------------------------------------------
+    let appearance_page = GtkBox::new(Orientation::Vertical, 8);
+    appearance_page.set_valign(Align::Center);
+
+    // 1. Accent Theme Row
+    let (theme_row, _) = make_setting_row_shell(
+        "applications-graphics-symbolic",
+        "Accent Theme",
+        "Customize highlight palette",
+    );
+    let current_theme = shared_cfg.borrow().appearance.accent_theme.clone();
+    let theme_options: Vec<(&str, &'static str)> = crate::theme::THEME_PRESETS
+        .iter()
+        .map(|p| (p.label, p.id))
+        .collect();
+    let initial_theme_id = crate::theme::get_preset(&current_theme).id;
+    let theme_selector = make_pill_selector(
+        &theme_options,
+        initial_theme_id,
+        {
+            let cfg_ref = Rc::clone(&shared_cfg);
+            Rc::new(move |theme_id: &'static str| {
+                let opacity = {
+                    let mut cfg = cfg_ref.borrow_mut();
+                    cfg.appearance.accent_theme = theme_id.to_string();
+                    cfg.save();
+                    cfg.appearance.shelf_opacity
+                };
+                crate::theme::apply_theme(theme_id, opacity);
+            })
+        },
+    );
+    theme_row.append(&theme_selector);
+
+    // 2. Resting Pill Width Row
+    let (pill_width_row, _) = make_setting_row_shell(
+        "view-fullscreen-symbolic",
+        "Resting Pill Size",
+        "Top-screen collapsed pill width",
+    );
+    let cur_pill_w = shared_cfg.borrow().general.collapsed_width;
+    let pill_selector = make_pill_selector(
+        &[("Compact", 150i32), ("Default", 180), ("Wide", 230)],
+        cur_pill_w,
+        {
+            let cfg_ref = Rc::clone(&shared_cfg);
+            let layout_cb = Rc::clone(&on_layout_change);
+            Rc::new(move |w| {
+                {
+                    let mut cfg = cfg_ref.borrow_mut();
+                    cfg.general.collapsed_width = w;
+                    cfg.save();
+                }
+                layout_cb();
+            })
+        },
+    );
+    pill_width_row.append(&pill_selector);
+
+    // 3. Shelf Glass Opacity Row
+    let (opacity_row, _) = make_setting_row_shell(
+        "weather-fog-symbolic",
+        "Shelf Opacity",
+        "Background translucency",
+    );
+    let cur_opacity = shared_cfg.borrow().appearance.shelf_opacity;
+    let opacity_selector = make_pill_selector(
+        &[("75%", 75u32), ("85%", 85), ("92%", 92), ("96%", 96)],
+        cur_opacity,
+        {
+            let cfg_ref = Rc::clone(&shared_cfg);
+            Rc::new(move |op| {
+                let theme_id = {
+                    let mut cfg = cfg_ref.borrow_mut();
+                    cfg.appearance.shelf_opacity = op;
+                    cfg.save();
+                    cfg.appearance.accent_theme.clone()
+                };
+                crate::theme::apply_theme(&theme_id, op);
+            })
+        },
+    );
+    opacity_row.append(&opacity_selector);
+
+    appearance_page.append(&theme_row);
+    appearance_page.append(&pill_width_row);
+    appearance_page.append(&opacity_row);
+
+    sub_stack.add_named(&general_page, Some("general"));
+    sub_stack.add_named(&modules_page, Some("modules"));
+    sub_stack.add_named(&appearance_page, Some("appearance"));
+    sub_stack.set_visible_child_name("general");
+
+    // Wire subtab switcher buttons
+    let subtab_btns = vec![
+        (gen_tab_btn.clone(), "general"),
+        (mod_tab_btn.clone(), "modules"),
+        (app_tab_btn.clone(), "appearance"),
+    ];
+    for (btn, target_name) in &subtab_btns {
+        let stack_c = sub_stack.clone();
+        let btn_c = btn.clone();
+        let all_c: Vec<Button> = subtab_btns.iter().map(|(b, _)| b.clone()).collect();
+        let name = *target_name;
+        btn.connect_clicked(move |_| {
+            stack_c.set_visible_child_name(name);
+            for b in &all_c {
+                b.remove_css_class("subtab-active");
+            }
+            btn_c.add_css_class("subtab-active");
+        });
+    }
+
     container.append(&header_row);
     container.append(&sep1);
-    container.append(&autostart_row);
-    container.append(&sep2);
-    container.append(&update_row);
-    container.append(&details_row);
-    container.append(&sep3);
-    container.append(&actions_row);
+    container.append(&sub_stack);
 
     container
 }

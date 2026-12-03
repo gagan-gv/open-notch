@@ -1,6 +1,7 @@
 mod config;
 mod modules;
 mod privacy;
+pub mod theme;
 pub mod updater;
 mod window;
 
@@ -26,6 +27,11 @@ fn main() {
 
     app.connect_startup(|_| {
         load_css();
+        let initial_cfg = Config::load();
+        theme::apply_theme(
+            &initial_cfg.appearance.accent_theme,
+            initial_cfg.appearance.shelf_opacity,
+        );
         config::ensure_default_autostart();
         if let Some(display) = Display::default() {
             let icon_theme = gtk4::IconTheme::for_display(&display);

@@ -1,5 +1,6 @@
 use super::calendar_sync::{self, CalendarEvent};
 use super::mpris::{ActiveMediaInfo, MprisWidget};
+use crate::config::Config;
 use chrono::{Duration as ChronoDuration, Local};
 use gtk4::prelude::*;
 use gtk4::{
@@ -17,7 +18,7 @@ pub struct DashboardWidget {
 }
 
 impl DashboardWidget {
-    pub fn new(mpris_widget: &MprisWidget) -> Self {
+    pub fn new(mpris_widget: &MprisWidget, shared_cfg: Rc<RefCell<Config>>) -> Self {
         let container = GtkBox::new(Orientation::Horizontal, 14);
         container.set_valign(Align::Center);
         container.set_halign(Align::Fill);
@@ -25,7 +26,7 @@ impl DashboardWidget {
         container.add_css_class("dashboard-container");
 
         // ------------------------------------------------------------------
-        // Left Side: Media Player + Divider (Revealed ONLY when real music is playing)
+        // Left Side: Media Player + Divider (Revealed ONLY when enabled & playing)
         // ------------------------------------------------------------------
         let (media_panel, media_updater) = build_media_panel();
         media_panel.set_size_request(340, -1);
@@ -52,65 +53,88 @@ impl DashboardWidget {
         calendar_panel.set_hexpand(true);
         calendar_panel.set_halign(Align::Fill);
 
+        let empty_hint = Label::new(Some("Dashboard modules disabled — enable Media or Calendar in Settings"));
+        empty_hint.add_css_class("agenda-empty-sub");
+        empty_hint.set_hexpand(true);
+        empty_hint.set_halign(Align::Center);
+        empty_hint.set_valign(Align::Center);
+        empty_hint.set_visible(false);
+
         container.append(&media_revealer);
         container.append(&calendar_panel);
+        container.append(&empty_hint);
 
-        // Connect live MPRIS updates: reveal media when music plays, collapse when idle
+        // Helper to apply dashboard layout based on config toggles and live MPRIS state
+        let apply_dashboard_layout = {
+            let media_rev = media_revealer.clone();
+            let cal_ref = calendar_panel.clone();
+            let div_ref = divider.clone();
+            let hint_ref = empty_hint.clone();
+            let updater = Rc::clone(&media_updater);
+
+            move |media_enabled: bool,
+                  cal_enabled: bool,
+                  mpris_active: bool,
+                  active_info: Option<ActiveMediaInfo>| {
+                let has_media = media_enabled
+                    && mpris_active
+                    && active_info
+                        .as_ref()
+                        .map(|m| !m.title.is_empty() && m.title != "No Media Playing")
+                        .unwrap_or(false);
+
+                cal_ref.set_visible(cal_enabled);
+                div_ref.set_visible(has_media && cal_enabled);
+                hint_ref.set_visible(!media_enabled && !cal_enabled);
+
+                if has_media {
+                    media_rev.set_visible(true);
+                    media_rev.set_reveal_child(true);
+                    if cal_enabled {
+                        cal_ref.set_halign(Align::Fill);
+                        cal_ref.set_size_request(-1, -1);
+                    }
+                } else {
+                    media_rev.set_reveal_child(false);
+                    if cal_enabled {
+                        cal_ref.set_halign(Align::Center);
+                        cal_ref.set_size_request(400, -1);
+                    }
+                    let m_rev = media_rev.clone();
+                    glib::timeout_add_local_once(Duration::from_millis(260), move || {
+                        if !m_rev.reveals_child() {
+                            m_rev.set_visible(false);
+                        }
+                    });
+                }
+
+                updater(has_media, active_info);
+            }
+        };
+
+        // Connect live MPRIS updates & config visibility
         let is_active_check = Arc::clone(&mpris_widget.is_active);
-        let updater_clone = Rc::clone(&media_updater);
-        let media_rev = media_revealer.clone();
-
-        // Immediate initial check on startup
         let initial_active = is_active_check.load(Ordering::Relaxed);
         let initial_info = super::mpris::get_current_active_media();
-        let initial_has_media = initial_active
-            && initial_info
-                .as_ref()
-                .map(|m| !m.title.is_empty() && m.title != "No Media Playing")
-                .unwrap_or(false);
-
-        if initial_has_media {
-            media_revealer.set_visible(true);
-            media_revealer.set_reveal_child(true);
-            calendar_panel.set_halign(Align::Fill);
-            calendar_panel.set_size_request(-1, -1);
-        } else {
-            media_revealer.set_visible(false);
-            media_revealer.set_reveal_child(false);
-            calendar_panel.set_halign(Align::Center);
-            calendar_panel.set_size_request(400, -1);
+        {
+            let cfg = shared_cfg.borrow();
+            apply_dashboard_layout(
+                cfg.modules.enable_media,
+                cfg.modules.enable_calendar,
+                initial_active,
+                initial_info,
+            );
         }
-        updater_clone(initial_has_media, initial_info);
 
-        let calendar_ref = calendar_panel.clone();
+        let cfg_poller = Rc::clone(&shared_cfg);
         glib::timeout_add_local(Duration::from_millis(500), move || {
             let active = is_active_check.load(Ordering::Relaxed);
             let active_info = super::mpris::get_current_active_media();
-
-            let has_media = active
-                && active_info
-                    .as_ref()
-                    .map(|m| !m.title.is_empty() && m.title != "No Media Playing")
-                    .unwrap_or(false);
-
-            if has_media {
-                media_rev.set_visible(true);
-                media_rev.set_reveal_child(true);
-                calendar_ref.set_halign(Align::Fill);
-                calendar_ref.set_size_request(-1, -1);
-            } else {
-                media_rev.set_reveal_child(false);
-                calendar_ref.set_halign(Align::Center);
-                calendar_ref.set_size_request(400, -1);
-                let m_rev = media_rev.clone();
-                glib::timeout_add_local_once(Duration::from_millis(260), move || {
-                    if !m_rev.reveals_child() {
-                        m_rev.set_visible(false);
-                    }
-                });
-            }
-
-            updater_clone(has_media, active_info);
+            let (media_enabled, cal_enabled) = {
+                let cfg = cfg_poller.borrow();
+                (cfg.modules.enable_media, cfg.modules.enable_calendar)
+            };
+            apply_dashboard_layout(media_enabled, cal_enabled, active, active_info);
             glib::ControlFlow::Continue
         });
 

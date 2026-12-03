@@ -4,63 +4,155 @@ use std::path::PathBuf;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Config {
+    #[serde(default)]
     pub general: GeneralConfig,
+    #[serde(default)]
     pub modules: ModulesConfig,
+    #[serde(default)]
     pub pomodoro: PomodoroConfig,
+    #[serde(default)]
+    pub appearance: AppearanceConfig,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GeneralConfig {
+    #[serde(default = "default_collapsed_width")]
     pub collapsed_width: i32,
+    #[serde(default = "default_collapsed_height")]
     pub collapsed_height: i32,
+    #[serde(default = "default_expanded_width")]
     pub expanded_width: i32,
+    #[serde(default = "default_expanded_height")]
     pub expanded_height: i32,
+    #[serde(default = "default_hover_debounce_ms")]
     pub hover_debounce_ms: u64,
-    #[serde(default = "default_autostart")]
+    #[serde(default = "default_true")]
     pub autostart: bool,
 }
 
-fn default_autostart() -> bool {
+impl Default for GeneralConfig {
+    fn default() -> Self {
+        Self {
+            collapsed_width: default_collapsed_width(),
+            collapsed_height: default_collapsed_height(),
+            expanded_width: default_expanded_width(),
+            expanded_height: default_expanded_height(),
+            hover_debounce_ms: default_hover_debounce_ms(),
+            autostart: true,
+        }
+    }
+}
+
+fn default_collapsed_width() -> i32 {
+    180
+}
+fn default_collapsed_height() -> i32 {
+    32
+}
+fn default_expanded_width() -> i32 {
+    775
+}
+fn default_expanded_height() -> i32 {
+    230
+}
+fn default_hover_debounce_ms() -> u64 {
+    300
+}
+fn default_true() -> bool {
     true
+}
+fn default_view() -> String {
+    "calendar".to_string()
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ModulesConfig {
+    #[serde(default = "default_view")]
     pub default_view: String, // "calendar", "pomodoro", "notes"
+    #[serde(default = "default_true")]
     pub enable_media: bool,
+    #[serde(default = "default_true")]
     pub enable_calendar: bool,
+    #[serde(default = "default_true")]
+    pub enable_drops: bool,
+    #[serde(default = "default_true")]
+    pub enable_clipboard: bool,
+    #[serde(default = "default_true")]
     pub enable_pomodoro: bool,
+    #[serde(default = "default_true")]
     pub enable_notes: bool,
+}
+
+impl Default for ModulesConfig {
+    fn default() -> Self {
+        Self {
+            default_view: default_view(),
+            enable_media: true,
+            enable_calendar: true,
+            enable_drops: true,
+            enable_clipboard: true,
+            enable_pomodoro: true,
+            enable_notes: true,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PomodoroConfig {
+    #[serde(default = "default_work_min")]
     pub work_duration_min: u32,
+    #[serde(default = "default_break_min")]
     pub break_duration_min: u32,
+}
+
+impl Default for PomodoroConfig {
+    fn default() -> Self {
+        Self {
+            work_duration_min: default_work_min(),
+            break_duration_min: default_break_min(),
+        }
+    }
+}
+
+fn default_work_min() -> u32 {
+    25
+}
+fn default_break_min() -> u32 {
+    5
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct AppearanceConfig {
+    #[serde(default = "default_accent_theme")]
+    pub accent_theme: String,
+    #[serde(default = "default_shelf_opacity")]
+    pub shelf_opacity: u32,
+}
+
+impl Default for AppearanceConfig {
+    fn default() -> Self {
+        Self {
+            accent_theme: default_accent_theme(),
+            shelf_opacity: default_shelf_opacity(),
+        }
+    }
+}
+
+fn default_accent_theme() -> String {
+    "ocean_blue".to_string()
+}
+
+fn default_shelf_opacity() -> u32 {
+    96
 }
 
 impl Default for Config {
     fn default() -> Self {
         Self {
-            general: GeneralConfig {
-                collapsed_width: 180,
-                collapsed_height: 32,
-                expanded_width: 775,
-                expanded_height: 230,
-                hover_debounce_ms: 300,
-                autostart: true,
-            },
-            modules: ModulesConfig {
-                default_view: "calendar".to_string(),
-                enable_media: true,
-                enable_calendar: true,
-                enable_pomodoro: true,
-                enable_notes: true,
-            },
-            pomodoro: PomodoroConfig {
-                work_duration_min: 25,
-                break_duration_min: 5,
-            },
+            general: GeneralConfig::default(),
+            modules: ModulesConfig::default(),
+            pomodoro: PomodoroConfig::default(),
+            appearance: AppearanceConfig::default(),
         }
     }
 }
@@ -191,5 +283,55 @@ pub fn ensure_default_autostart() {
                 set_autostart_enabled(true);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_legacy_config_deserializes_with_defaults() {
+        let legacy_toml = r#"
+[general]
+collapsed_width = 200
+collapsed_height = 32
+expanded_width = 775
+expanded_height = 230
+hover_debounce_ms = 250
+
+[modules]
+default_view = "calendar"
+enable_media = true
+enable_calendar = true
+enable_pomodoro = false
+enable_notes = true
+
+[pomodoro]
+work_duration_min = 30
+break_duration_min = 10
+"#;
+        let cfg: Config = toml::from_str(legacy_toml).expect("legacy config should parse");
+        assert_eq!(cfg.general.collapsed_width, 200);
+        assert!(cfg.general.autostart);
+        assert!(cfg.modules.enable_drops);
+        assert!(cfg.modules.enable_clipboard);
+        assert!(!cfg.modules.enable_pomodoro);
+        assert_eq!(cfg.appearance.accent_theme, "ocean_blue");
+        assert_eq!(cfg.appearance.shelf_opacity, 96);
+    }
+
+    #[test]
+    fn test_default_config_roundtrip() {
+        let mut cfg = Config::default();
+        cfg.appearance.accent_theme = "cyber_mint".to_string();
+        cfg.appearance.shelf_opacity = 85;
+        cfg.modules.enable_drops = false;
+
+        let serialized = toml::to_string_pretty(&cfg).unwrap();
+        let parsed: Config = toml::from_str(&serialized).unwrap();
+        assert_eq!(parsed.appearance.accent_theme, "cyber_mint");
+        assert_eq!(parsed.appearance.shelf_opacity, 85);
+        assert!(!parsed.modules.enable_drops);
     }
 }
