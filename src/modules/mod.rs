@@ -616,7 +616,7 @@ fn build_settings_view(
                             d_row_clone.set_visible(false);
                         }
                         crate::updater::UpdateStatus::UpdateAvailable(info) => {
-                            s_lbl_clone.set_text(&format!("🌟 v{} is available!", info.tag_name));
+                            s_lbl_clone.set_text(&format!("🌟 {} is available!", info.tag_name));
                             s_lbl_clone.add_css_class("settings-update-highlight");
                             top_btn_clone.add_css_class("has-update");
 
@@ -624,16 +624,71 @@ fn build_settings_view(
                                 d_row_clone.remove(&child);
                             }
 
-                            if let Some(deb_url) = info.deb_url.clone() {
-                                let deb_btn = Button::with_label("Download .deb");
-                                deb_btn.add_css_class("settings-deb-btn");
-                                deb_btn.connect_clicked(move |_| {
-                                    crate::updater::open_url(&deb_url);
+                            if info.deb_url.is_some() || info.tarball_url.is_some() {
+                                let install_btn = Button::with_label("Update & Restart");
+                                install_btn.add_css_class("settings-deb-btn");
+
+                                let info_install = info.clone();
+                                let s_lbl_inst = s_lbl_clone.clone();
+                                let c_btn_inst = c_btn_clone.clone();
+                                let i_btn_ref = install_btn.clone();
+
+                                install_btn.connect_clicked(move |_| {
+                                    i_btn_ref.set_sensitive(false);
+                                    c_btn_inst.set_sensitive(false);
+                                    i_btn_ref.set_label("Installing...");
+                                    s_lbl_inst.set_text(&format!(
+                                        "Downloading & installing {}...",
+                                        info_install.tag_name
+                                    ));
+
+                                    let (utx, urx) = std::sync::mpsc::channel::<Result<(), String>>();
+                                    let release_payload = info_install.clone();
+                                    std::thread::spawn(move || {
+                                        let res = crate::updater::install_update_sync(&release_payload);
+                                        let _ = utx.send(res);
+                                    });
+
+                                    let s_lbl_poll = s_lbl_inst.clone();
+                                    let c_btn_poll = c_btn_inst.clone();
+                                    let i_btn_poll = i_btn_ref.clone();
+
+                                    glib::timeout_add_local(std::time::Duration::from_millis(80), move || {
+                                        match urx.try_recv() {
+                                            Ok(Ok(())) => {
+                                                s_lbl_poll.set_text("✅ Updated! Restarting OpenNotch...");
+                                                crate::updater::restart_into_updated_app();
+                                                glib::timeout_add_local_once(
+                                                    std::time::Duration::from_millis(150),
+                                                    || std::process::exit(0),
+                                                );
+                                                glib::ControlFlow::Break
+                                            }
+                                            Ok(Err(err)) => {
+                                                i_btn_poll.set_sensitive(true);
+                                                c_btn_poll.set_sensitive(true);
+                                                i_btn_poll.set_label("Retry Update");
+                                                s_lbl_poll.set_text(&format!("Update failed: {}", err));
+                                                glib::ControlFlow::Break
+                                            }
+                                            Err(std::sync::mpsc::TryRecvError::Empty) => {
+                                                glib::ControlFlow::Continue
+                                            }
+                                            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                                                i_btn_poll.set_sensitive(true);
+                                                c_btn_poll.set_sensitive(true);
+                                                i_btn_poll.set_label("Retry Update");
+                                                s_lbl_poll.set_text("Update failed unexpectedly");
+                                                glib::ControlFlow::Break
+                                            }
+                                        }
+                                    });
                                 });
-                                d_row_clone.append(&deb_btn);
+
+                                d_row_clone.append(&install_btn);
                             }
 
-                            let view_btn = Button::with_label("View Release Notes");
+                            let view_btn = Button::with_label("Release Notes");
                             view_btn.add_css_class("settings-release-btn");
                             let url = info.html_url.clone();
                             view_btn.connect_clicked(move |_| {

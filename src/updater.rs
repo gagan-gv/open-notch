@@ -1,8 +1,18 @@
-use std::process::Command;
+use std::fs;
+#[cfg(unix)]
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 const GITHUB_REPO: &str = "gagan-gv/open-notch";
 pub const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InstallKind {
+    SystemDeb,
+    UserLocal,
+}
 
 #[derive(Debug, Clone, Default)]
 pub struct ReleaseInfo {
@@ -11,6 +21,7 @@ pub struct ReleaseInfo {
     pub html_url: String,
     pub body: String,
     pub deb_url: Option<String>,
+    pub tarball_url: Option<String>,
     pub is_newer: bool,
 }
 
@@ -79,19 +90,29 @@ pub fn extract_json_string(json: &str, key: &str) -> Option<String> {
     None
 }
 
-/// Extracts any .deb asset download URL from the release JSON
-pub fn extract_deb_url(json: &str) -> Option<String> {
+/// Extracts any asset download URL matching `suffix` from release JSON
+pub fn extract_asset_url_by_suffix(json: &str, suffix: &str) -> Option<String> {
     let mut search_from = 0;
     while let Some(idx) = json[search_from..].find("\"browser_download_url\":") {
         let abs_idx = search_from + idx;
         if let Some(url) = extract_json_string(&json[abs_idx..], "browser_download_url") {
-            if url.ends_with(".deb") {
+            if url.ends_with(suffix) {
                 return Some(url);
             }
         }
         search_from = abs_idx + 23;
     }
     None
+}
+
+/// Extracts any .deb asset download URL from the release JSON
+pub fn extract_deb_url(json: &str) -> Option<String> {
+    extract_asset_url_by_suffix(json, ".deb")
+}
+
+/// Extracts any .tar.gz asset download URL from the release JSON
+pub fn extract_tarball_url(json: &str) -> Option<String> {
+    extract_asset_url_by_suffix(json, ".tar.gz")
 }
 
 /// Parse release info from JSON response
@@ -109,6 +130,7 @@ pub fn parse_release_json(json: &str, current_version: &str) -> Result<ReleaseIn
     });
     let body = extract_json_string(json, "body").unwrap_or_default();
     let deb_url = extract_deb_url(json);
+    let tarball_url = extract_tarball_url(json);
     let is_newer = is_newer_version(current_version, &tag_name);
 
     Ok(ReleaseInfo {
@@ -117,6 +139,7 @@ pub fn parse_release_json(json: &str, current_version: &str) -> Result<ReleaseIn
         html_url,
         body,
         deb_url,
+        tarball_url,
         is_newer,
     })
 }
@@ -222,6 +245,219 @@ pub fn open_url(url: &str) {
     let _ = Command::new("xdg-open").arg(url).spawn();
 }
 
+/// Classifies how OpenNotch is installed based on executable path
+pub fn detect_install_kind_from_path(exe_path: &Path) -> InstallKind {
+    let path_str = exe_path.to_string_lossy();
+    if path_str.contains("/.local/bin/") {
+        InstallKind::UserLocal
+    } else if path_str.starts_with("/usr/") || path_str.starts_with("/bin/") {
+        InstallKind::SystemDeb
+    } else if is_deb_package_installed() {
+        InstallKind::SystemDeb
+    } else {
+        InstallKind::UserLocal
+    }
+}
+
+pub fn detect_install_kind() -> InstallKind {
+    match std::env::current_exe() {
+        Ok(exe) => detect_install_kind_from_path(&exe),
+        Err(_) => {
+            if is_deb_package_installed() {
+                InstallKind::SystemDeb
+            } else {
+                InstallKind::UserLocal
+            }
+        }
+    }
+}
+
+fn is_deb_package_installed() -> bool {
+    Command::new("dpkg-query")
+        .args(["-W", "-f=${Status}", "open-notch"])
+        .output()
+        .map(|o| {
+            o.status.success() && String::from_utf8_lossy(&o.stdout).contains("install ok installed")
+        })
+        .unwrap_or(false)
+}
+
+struct TempDirGuard(PathBuf);
+
+impl Drop for TempDirGuard {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn create_staging_dir() -> Result<TempDirGuard, String> {
+    let dir = PathBuf::from(format!("/tmp/open-notch-update-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).map_err(|e| format!("Failed to create temp dir: {}", e))?;
+    #[cfg(unix)]
+    let _ = fs::set_permissions(&dir, fs::Permissions::from_mode(0o755));
+    Ok(TempDirGuard(dir))
+}
+
+fn download_asset(url: &str, dest: &Path) -> Result<(), String> {
+    let output = Command::new("curl")
+        .args([
+            "-fsSL",
+            "--connect-timeout",
+            "10",
+            "--max-time",
+            "180",
+            "-H",
+            "User-Agent: open-notch",
+            "-o",
+        ])
+        .arg(dest)
+        .arg(url)
+        .output()
+        .map_err(|e| format!("Failed to invoke curl: {}", e))?;
+
+    if !output.status.success() {
+        let err = String::from_utf8_lossy(&output.stderr);
+        return Err(format!("Download failed: {}", err.trim()));
+    }
+
+    let meta = fs::metadata(dest).map_err(|e| format!("Missing downloaded file: {}", e))?;
+    if meta.len() < 100_000 {
+        return Err("Downloaded file is unexpectedly small".to_string());
+    }
+
+    #[cfg(unix)]
+    let _ = fs::set_permissions(dest, fs::Permissions::from_mode(0o644));
+    Ok(())
+}
+
+/// Synchronously downloads and installs the update in-app (call from background thread).
+pub fn install_update_sync(info: &ReleaseInfo) -> Result<(), String> {
+    let kind = detect_install_kind();
+    let staging = create_staging_dir()?;
+
+    match kind {
+        InstallKind::SystemDeb => {
+            if let Some(ref deb_url) = info.deb_url {
+                let deb_path = staging.0.join("open-notch-update.deb");
+                download_asset(deb_url, &deb_path)?;
+
+                let status = Command::new("pkexec")
+                    .args(["apt-get", "install", "-y", "--reinstall"])
+                    .arg(&deb_path)
+                    .status()
+                    .map_err(|e| format!("Failed to launch pkexec: {}", e))?;
+
+                if status.success() {
+                    Ok(())
+                } else if matches!(status.code(), Some(126) | Some(127)) {
+                    Err("Authorization cancelled".to_string())
+                } else {
+                    Err(format!("Installer exited with {}", status))
+                }
+            } else if let Some(ref tar_url) = info.tarball_url {
+                install_from_tarball(tar_url, &staging.0)
+            } else {
+                Err("No downloadable package found in release".to_string())
+            }
+        }
+        InstallKind::UserLocal => {
+            if let Some(ref tar_url) = info.tarball_url {
+                install_from_tarball(tar_url, &staging.0)
+            } else {
+                Err("No portable tarball found in release".to_string())
+            }
+        }
+    }
+}
+
+fn install_from_tarball(tar_url: &str, staging_dir: &Path) -> Result<(), String> {
+    let tar_path = staging_dir.join("open-notch-update.tar.gz");
+    download_asset(tar_url, &tar_path)?;
+
+    let extract_dir = staging_dir.join("extracted");
+    fs::create_dir_all(&extract_dir).map_err(|e| format!("Failed to prepare extract dir: {}", e))?;
+
+    let status = Command::new("tar")
+        .arg("-xzf")
+        .arg(&tar_path)
+        .arg("-C")
+        .arg(&extract_dir)
+        .status()
+        .map_err(|e| format!("Failed to run tar: {}", e))?;
+
+    if !status.success() {
+        return Err("Failed to extract update archive".to_string());
+    }
+
+    // Locate extracted bundle directory containing install.sh or open-notch binary
+    let bundle_dir = fs::read_dir(&extract_dir)
+        .map_err(|e| format!("Failed to read extracted archive: {}", e))?
+        .flatten()
+        .map(|e| e.path())
+        .find(|p| p.is_dir())
+        .unwrap_or(extract_dir);
+
+    let install_script = bundle_dir.join("install.sh");
+    if install_script.exists() {
+        let out = Command::new("bash")
+            .arg(&install_script)
+            .current_dir(&bundle_dir)
+            .output()
+            .map_err(|e| format!("Failed to execute install.sh: {}", e))?;
+        if !out.status.success() {
+            let err = String::from_utf8_lossy(&out.stderr);
+            return Err(format!("install.sh failed: {}", err.trim()));
+        }
+        return Ok(());
+    }
+
+    let bin_src = bundle_dir.join("open-notch");
+    if !bin_src.exists() {
+        return Err("Updated binary missing from archive".to_string());
+    }
+    let home = std::env::var("HOME").map_err(|_| "HOME not set".to_string())?;
+    let bin_dir = PathBuf::from(home).join(".local/bin");
+    fs::create_dir_all(&bin_dir).map_err(|e| format!("Failed to create ~/.local/bin: {}", e))?;
+    let dest = bin_dir.join("open-notch");
+    let staged_dest = bin_dir.join("open-notch.new");
+    fs::copy(&bin_src, &staged_dest).map_err(|e| format!("Failed to copy binary: {}", e))?;
+    #[cfg(unix)]
+    let _ = fs::set_permissions(&staged_dest, fs::Permissions::from_mode(0o755));
+    fs::rename(&staged_dest, &dest).map_err(|e| format!("Failed to swap binary: {}", e))?;
+    Ok(())
+}
+
+/// Spawns the updated OpenNotch binary cleanly with `--replace` so the caller can exit immediately.
+pub fn restart_into_updated_app() {
+    let target_bin = match detect_install_kind() {
+        InstallKind::SystemDeb if Path::new("/usr/bin/open-notch").exists() => {
+            PathBuf::from("/usr/bin/open-notch")
+        }
+        InstallKind::UserLocal => {
+            if let Ok(home) = std::env::var("HOME") {
+                let p = PathBuf::from(home).join(".local/bin/open-notch");
+                if p.exists() {
+                    p
+                } else {
+                    std::env::current_exe().unwrap_or_else(|_| PathBuf::from("open-notch"))
+                }
+            } else {
+                std::env::current_exe().unwrap_or_else(|_| PathBuf::from("open-notch"))
+            }
+        }
+        _ => std::env::current_exe().unwrap_or_else(|_| PathBuf::from("open-notch")),
+    };
+
+    let _ = Command::new("sh")
+        .args(["-c", "sleep 0.35 && exec \"$1\" --replace", "sh"])
+        .arg(&target_bin)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn();
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -261,8 +497,12 @@ mod tests {
             "body": "Fixed icons and added updates",
             "assets": [
                 {
-                    "name": "open-notch_0.1.1_amd64.deb",
-                    "browser_download_url": "https://github.com/gagan-gv/open-notch/releases/download/v0.1.1/open-notch_0.1.1_amd64.deb"
+                    "name": "open-notch_0.1.1-1_amd64.deb",
+                    "browser_download_url": "https://github.com/gagan-gv/open-notch/releases/download/v0.1.1/open-notch_0.1.1-1_amd64.deb"
+                },
+                {
+                    "name": "open-notch-v0.1.1-linux-x86_64.tar.gz",
+                    "browser_download_url": "https://github.com/gagan-gv/open-notch/releases/download/v0.1.1/open-notch-v0.1.1-linux-x86_64.tar.gz"
                 }
             ]
         }"#;
@@ -273,7 +513,23 @@ mod tests {
         assert!(res.is_newer);
         assert_eq!(
             res.deb_url,
-            Some("https://github.com/gagan-gv/open-notch/releases/download/v0.1.1/open-notch_0.1.1_amd64.deb".to_string())
+            Some("https://github.com/gagan-gv/open-notch/releases/download/v0.1.1/open-notch_0.1.1-1_amd64.deb".to_string())
+        );
+        assert_eq!(
+            res.tarball_url,
+            Some("https://github.com/gagan-gv/open-notch/releases/download/v0.1.1/open-notch-v0.1.1-linux-x86_64.tar.gz".to_string())
+        );
+    }
+
+    #[test]
+    fn test_detect_install_kind_from_path() {
+        assert_eq!(
+            detect_install_kind_from_path(Path::new("/usr/bin/open-notch")),
+            InstallKind::SystemDeb
+        );
+        assert_eq!(
+            detect_install_kind_from_path(Path::new("/home/gagan/.local/bin/open-notch")),
+            InstallKind::UserLocal
         );
     }
 }

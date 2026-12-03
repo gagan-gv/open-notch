@@ -23,7 +23,17 @@ fn main() {
         }
     }
 
-    let app = Application::builder().application_id(APP_ID).build();
+    let raw_args: Vec<String> = std::env::args().collect();
+    let wants_replace = raw_args.iter().any(|a| a == "--replace");
+    let mut flags = gtk4::gio::ApplicationFlags::ALLOW_REPLACEMENT;
+    if wants_replace {
+        flags |= gtk4::gio::ApplicationFlags::REPLACE;
+    }
+
+    let app = Application::builder()
+        .application_id(APP_ID)
+        .flags(flags)
+        .build();
 
     app.connect_startup(|_| {
         load_css();
@@ -52,7 +62,8 @@ fn main() {
         window::build_ui(app, config);
     });
 
-    app.run();
+    let filtered_args: Vec<String> = raw_args.into_iter().filter(|a| a != "--replace").collect();
+    app.run_with_args(&filtered_args);
 }
 
 fn load_css() {

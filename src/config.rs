@@ -281,6 +281,14 @@ pub fn ensure_default_autostart() {
         if let Some(path) = get_autostart_desktop_path() {
             if !path.exists() {
                 set_autostart_enabled(true);
+            } else if let Ok(content) = fs::read_to_string(&path) {
+                let current_exec = std::env::current_exe()
+                    .map(|p| p.to_string_lossy().to_string())
+                    .unwrap_or_else(|_| "open-notch".to_string());
+                let expected_line = format!("Exec={}", current_exec);
+                if !content.lines().any(|line| line.trim() == expected_line) {
+                    set_autostart_enabled(true);
+                }
             }
         }
     }
